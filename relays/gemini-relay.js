@@ -15,7 +15,7 @@ const {
   probeProxyPort,
 } = require('../src/common');
 
-const DROP_FIELDS = ['store', 'thinking', 'verbosity'];
+const DROP_FIELDS = ['store', 'thinking', 'enable_thinking', 'verbosity'];
 const HIDE_MODEL_RE = /(tts|embedding|aqa|lyria|native-audio|transcribe|-image|banana|robotics|deep-research|computer-use|decision-1)/i;
 
 function startGeminiRelay(customConfig = {}) {
@@ -48,6 +48,154 @@ function startGeminiRelay(customConfig = {}) {
   const log = createLogger(logFile, 'Gemini:8820');
 
   const SIG_PATH = customConfig.sigPath || process.env.GEMINI_SIG_STORE || path.join(__dirname, '..', 'data', 'gemini-signatures.json');
+  const QUOTA_PATH = customConfig.quotaPath || process.env.GEMINI_QUOTA_STORE || path.join(__dirname, '..', 'data', 'gemini-quota.json');
+  const RATE_LIMIT_ENABLED = customConfig.rateLimit !== undefined ? Boolean(customConfig.rateLimit) : process.env.GEMINI_RATE_LIMIT !== '0';
+
+  const MODEL_RATE_RULES = [
+    { match: /hydrogen/i, label: 'hydrogen', rpm: 5, rpd: 20, minIntervalMs: 12000 },
+    { match: /flash-lite/i, label: 'flash-lite', rpm: 15, rpd: 500, minIntervalMs: 4000 },
+  ];
+
+  function getPtDateKey() {
+    try {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Los_Angeles',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date());
+    } catch (_) {
+      return new Date().toISOString().slice(0, 10);
+    }
+  }
+
+  let quotaState = { datePt: getPtDateKey(), counts: {} };
+  const modelQueues = new Map(); // modelKey -> { chain: Promise, lastAt: number, recent: number[] }
+
+  function loadQuota() {
+    try {
+      if (!fs.existsSync(QUOTA_PATH)) return;
+      const raw = JSON.parse(fs.readFileSync(QUOTA_PATH, 'utf8'));
+      const today = getPtDateKey();
+      if (raw && raw.datePt === today && raw.counts && typeof raw.counts === 'object') {
+        quotaState = { datePt: today, counts: { ...raw.counts } };
+        log('Quota loaded for', today, JSON.stringify(quotaState.counts));
+      } else {
+        quotaState = { datePt: today, counts: {} };
+        saveQuota();
+      }
+    } catch (_) {}
+  }
+
+  function saveQuota() {
+    try {
+      const dir = path.dirname(QUOTA_PATH);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(QUOTA_PATH, JSON.stringify(quotaState, null, 2));
+    } catch (e) {
+      log('Quota store save error:', e.message);
+    }
+  }
+
+  function rollQuotaDayIfNeeded() {
+    const today = getPtDateKey();
+    if (quotaState.datePt !== today) {
+      quotaState = { datePt: today, counts: {} };
+      saveQuota();
+      log('Quota reset for new PT day:', today);
+    }
+  }
+
+  function findRateRule(model) {
+    if (!RATE_LIMIT_ENABLED || !model) return null;
+    const clean = String(model).replace(/^models\//i, '').trim();
+    for (const rule of MODEL_RATE_RULES) {
+      if (rule.match.test(clean)) return { key: clean.toLowerCase(), rule };
+    }
+    return null;
+  }
+
+  function acquireModelSlot(model, res) {
+    const found = findRateRule(model);
+    if (!found) return Promise.resolve({ ok: true, limited: false });
+
+    const { key, rule } = found;
+    let state = modelQueues.get(key);
+    if (!state) {
+      state = { chain: Promise.resolve(), lastAt: 0, recent: [] };
+      modelQueues.set(key, state);
+    }
+
+    const run = async () => {
+      if (res.writableEnded || res.destroyed) return { ok: false, aborted: true };
+
+      rollQuotaDayIfNeeded();
+      const usedToday = quotaState.counts[key] || 0;
+      if (usedToday >= rule.rpd) {
+        return {
+          ok: false,
+          status: 429,
+          message: `relay rate-limit: daily quota reached for ${key} (${usedToday}/${rule.rpd} RPD, resets at 00:00 PT)`,
+        };
+      }
+
+      const now = Date.now();
+      state.recent = state.recent.filter((ts) => now - ts < 60000);
+
+      let waitMs = 0;
+      if (state.lastAt > 0) {
+        waitMs = Math.max(waitMs, state.lastAt + rule.minIntervalMs - now);
+      }
+      if (state.recent.length >= rule.rpm) {
+        waitMs = Math.max(waitMs, state.recent[0] + 60000 - now + 50);
+      }
+
+      if (waitMs > 0) {
+        log(`Rate-limit pacing ${key}: waiting ${waitMs}ms (today ${usedToday}/${rule.rpd})`);
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+
+      if (res.writableEnded || res.destroyed) return { ok: false, aborted: true };
+
+      rollQuotaDayIfNeeded();
+      const afterWaitToday = quotaState.counts[key] || 0;
+      if (afterWaitToday >= rule.rpd) {
+        return {
+          ok: false,
+          status: 429,
+          message: `relay rate-limit: daily quota reached for ${key} (${afterWaitToday}/${rule.rpd} RPD, resets at 00:00 PT)`,
+        };
+      }
+
+      const grantedAt = Date.now();
+      state.lastAt = grantedAt;
+      state.recent = state.recent.filter((ts) => grantedAt - ts < 60000);
+      state.recent.push(grantedAt);
+      quotaState.counts[key] = afterWaitToday + 1;
+      saveQuota();
+
+      return { ok: true, limited: true, key, used: quotaState.counts[key], rpd: rule.rpd, rpm: rule.rpm };
+    };
+
+    const next = state.chain.then(run, run);
+    state.chain = next.catch(() => {});
+    return next;
+  }
+
+  function getQuotaSummary() {
+    rollQuotaDayIfNeeded();
+    return {
+      enabled: RATE_LIMIT_ENABLED,
+      datePt: quotaState.datePt,
+      counts: quotaState.counts,
+      rules: {
+        'flash-lite': { rpm: 15, rpd: 500, minIntervalMs: 4000 },
+        hydrogen: { rpm: 5, rpd: 20, minIntervalMs: 12000 },
+      },
+    };
+  }
+
+  loadQuota();
   const sigById = new Map();
   const sigByName = new Map();
   let sigLast = null;
@@ -185,7 +333,7 @@ function startGeminiRelay(customConfig = {}) {
       notes.push('-max_completion_tokens(dup)');
     }
     if (Array.isArray(body.messages)) notes.push(...injectSignatures(body));
-    return { body: Buffer.from(JSON.stringify(body), 'utf8'), note: notes.join(' ') || 'unchanged' };
+    return { body: Buffer.from(JSON.stringify(body), 'utf8'), note: notes.join(' ') || 'unchanged', model: body.model || '' };
   }
 
   function sendJson(res, status, payload) {
@@ -452,7 +600,7 @@ function startGeminiRelay(customConfig = {}) {
 
   function handleChat(req, res, raw) {
     const started = Date.now();
-    const { body, note } = sanitize(raw);
+    const { body, note, model } = sanitize(raw);
     const headers = { 'content-type': 'application/json', ...authHeaders(req) };
 
     const errors = [];
@@ -482,6 +630,21 @@ function startGeminiRelay(customConfig = {}) {
     };
 
     (async () => {
+      const slot = await acquireModelSlot(model, res);
+      if (!slot.ok) {
+        if (slot.aborted) return;
+        log('RATE LIMIT BLOCKED:', slot.message);
+        if (!res.headersSent) {
+          sendJson(res, slot.status || 429, {
+            error: { message: slot.message, type: 'rate_limit_exceeded', code: 429 },
+          });
+        }
+        return;
+      }
+      if (slot.limited) {
+        log(`Quota slot: ${slot.key} (${slot.used}/${slot.rpd} today, max ${slot.rpm} RPM)`);
+      }
+
       const now = Date.now();
       const available = ROUTES.filter((r) => now >= (cooldownUntil.get(routeKey(r)) || 0));
       if (available.length && (await tryRoutes(true))) return;
@@ -512,6 +675,7 @@ function startGeminiRelay(customConfig = {}) {
         routes: ROUTES.map(routeKey),
         proxies: list,
         keyConfigured: Boolean(API_KEY),
+        rateLimit: getQuotaSummary(),
       }));
       return;
     }
