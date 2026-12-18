@@ -1,0 +1,71 @@
+# Nginx reverse proxy for llm-agent-relays on a foreign VPS
+# Does NOT touch port 80 or 443; reuses existing TLS certificate on a dedicated port (e.g. 9443).
+#
+# Replace:
+#   __DOMAIN__      -> fin-h2nexus.chickenkiller.com
+#   __HTTPS_PORT__  -> 9443
+#   __SECRET__      -> random 24+ char token
+#   __CERT_FULL__   -> /root/cert/fin-h2nexus.chickenkiller.com/fullchain.pem
+#   __CERT_KEY__    -> /root/cert/fin-h2nexus.chickenkiller.com/privkey.pem
+
+server {
+    listen __HTTPS_PORT__ ssl http2;
+    listen [::]:__HTTPS_PORT__ ssl http2;
+    server_name __DOMAIN__;
+
+    ssl_certificate     __CERT_FULL__;
+    ssl_certificate_key __CERT_KEY__;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+
+    client_max_body_size 50m;
+
+    # Reject any request without the secret prefix
+    location / {
+        return 404;
+    }
+
+    location ^~ /__SECRET__/openrouter/ {
+        proxy_pass http://127.0.0.1:8818/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    location ^~ /__SECRET__/groq/ {
+        proxy_pass http://127.0.0.1:8819/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    location ^~ /__SECRET__/gemini/ {
+        proxy_pass http://127.0.0.1:8820/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    location ^~ /__SECRET__/anymodel/ {
+        proxy_pass http://127.0.0.1:8821/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+}

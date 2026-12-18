@@ -8,6 +8,7 @@
     "openrouter": "node relays/openrouter-relay.js",
     "groq": "node relays/groq-relay.js",
     "gemini": "node relays/gemini-relay.js",
+    "anymodel": "node relays/anymodel-relay.js",
     "status": "node scripts/diag.js",
     "diag": "node scripts/diag.js --deep"
   },

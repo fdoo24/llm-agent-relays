@@ -23,7 +23,7 @@ function startOpenRouterRelay(customConfig = {}) {
   const UP_PORT = Number(customConfig.upstreamPort || process.env.OPENROUTER_UPSTREAM_PORT || 443);
   const PROXY_HOST = customConfig.proxyHost || process.env.RELAY_PROXY_HOST || '127.0.0.1';
 
-  const proxyPortsStr = customConfig.proxyPorts || process.env.OPENROUTER_PROXY_PORTS || process.env.RELAY_PROXY_PORTS || '12334,10808';
+  const proxyPortsStr = customConfig.proxyPorts ?? process.env.OPENROUTER_PROXY_PORTS ?? process.env.RELAY_PROXY_PORTS ?? '12334,10808';
   const PROXY_PORTS = proxyPortsStr
     .split(',')
     .map((s) => parseInt(s.trim(), 10))
@@ -32,6 +32,34 @@ function startOpenRouterRelay(customConfig = {}) {
   const ALLOW_DIRECT = customConfig.allowDirect !== undefined
     ? Boolean(customConfig.allowDirect)
     : (process.env.OPENROUTER_ALLOW_DIRECT === '1' || process.env.RELAY_ALLOW_DIRECT === '1');
+
+  const FALLBACK_MODEL = (customConfig.fallbackModel ?? process.env.OPENROUTER_FALLBACK_MODEL ?? '').trim();
+  const API_KEYS = (customConfig.apiKeys ?? process.env.OPENROUTER_API_KEYS ?? process.env.OPENROUTER_API_KEY ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  let keyCursor = 0;
+
+  function pickAuthHeader(reqHeaders) {
+    if (reqHeaders && reqHeaders['authorization']) return reqHeaders['authorization'];
+    if (!API_KEYS.length) return '';
+    const key = API_KEYS[keyCursor % API_KEYS.length];
+    keyCursor = (keyCursor + 1) % API_KEYS.length;
+    return 'Bearer ' + key;
+  }
+
+  function rewriteModel(bodyBuf, targetModel) {
+    if (!targetModel || !bodyBuf || !bodyBuf.length) return null;
+    try {
+      const parsed = JSON.parse(bodyBuf.toString('utf8'));
+      if (!parsed || typeof parsed !== 'object' || !parsed.model || parsed.model === targetModel) return null;
+      const origModel = parsed.model;
+      parsed.model = targetModel;
+      return { origModel, body: Buffer.from(JSON.stringify(parsed), 'utf8') };
+    } catch (_) {
+      return null;
+    }
+  }
 
   const CONNECT_TIMEOUT_MS = Number(process.env.RELAY_CONNECT_TIMEOUT_MS || 8000);
   const HEADER_TIMEOUT_MS = Number(process.env.RELAY_HEADER_TIMEOUT_MS || 90000);
@@ -43,7 +71,7 @@ function startOpenRouterRelay(customConfig = {}) {
   const ROUTES = buildRoutes(PROXY_PORTS, ALLOW_DIRECT);
   const cooldownUntil = new Map();
 
-  function pumpRequest(sock, route, res, method, urlPath, headers, body, started) {
+  function pumpRequest(sock, route, res, method, urlPath, headers, body, started, allowRetryStatus = false) {
     return new Promise((resolve) => {
       let settled = false;
       let respSent = false;
@@ -96,14 +124,22 @@ function startOpenRouterRelay(customConfig = {}) {
           if (headBuf.length > 256 * 1024) fail('response headers too large');
           return;
         }
-        respSent = true;
-        tlsSock.removeListener('data', onData);
-
         const headText = headBuf.slice(0, idx).toString('latin1');
         const lines = headText.split('\r\n');
         const m = lines[0].match(/^HTTP\/1\.[01] (\d{3})(?: (.*))?$/);
         const status = m ? Number(m[1]) : 502;
         const statusMsg = m && m[2] ? m[2] : '';
+
+        if (allowRetryStatus && (status === 429 || status === 503)) {
+          tlsSock.removeListener('data', onData);
+          try { tlsSock.destroy(); } catch (_) {}
+          log(method, urlPath, '->', status, 'via', routeKey(route), '(triggering fallback)');
+          settle({ ok: false, retryFallback: true, status });
+          return;
+        }
+
+        respSent = true;
+        tlsSock.removeListener('data', onData);
 
         const out = {};
         const setCookies = [];
@@ -166,6 +202,8 @@ function startOpenRouterRelay(customConfig = {}) {
           upstream: `https://${UP_HOST}/api/v1`,
           routes: ROUTES.map(routeKey),
           proxies: list,
+          fallbackModel: FALLBACK_MODEL || null,
+          keysConfigured: API_KEYS.length,
         }));
       });
       return;
@@ -233,10 +271,12 @@ function startOpenRouterRelay(customConfig = {}) {
     req.on('end', () => {
       if (!bodyOk) return;
       const body = Buffer.concat(chunks);
-      const headers = req.headers;
+      const auth = pickAuthHeader(req.headers);
+      const headers = auth ? { ...req.headers, authorization: auth } : req.headers;
+      const fallbackPlan = req.method === 'POST' ? rewriteModel(body, FALLBACK_MODEL) : null;
       const errors = [];
 
-      const tryRoutes = async (honourCooldown) => {
+      const tryRoutes = async (honourCooldown, reqBody, allowFallback) => {
         for (const route of ROUTES) {
           const key = routeKey(route);
           if (honourCooldown && Date.now() < (cooldownUntil.get(key) || 0)) continue;
@@ -251,20 +291,35 @@ function startOpenRouterRelay(customConfig = {}) {
             continue;
           }
 
-          const outcome = await pumpRequest(sock, route, res, req.method, urlPath, headers, body, started);
-          if (outcome.ok) return true;
+          const outcome = await pumpRequest(sock, route, res, req.method, urlPath, headers, reqBody, started, allowFallback);
+          if (outcome.ok) return { done: true };
+          if (outcome.retryFallback) return { done: false, retryFallback: true };
           errors.push(`${key}: ${outcome.err}`);
           cooldownUntil.set(key, Date.now() + ROUTE_COOLDOWN_MS);
           log('route failed:', key, '-', outcome.err);
         }
-        return false;
+        return { done: false };
+      };
+
+      const dispatch = async (reqBody, allowFallback) => {
+        const now = Date.now();
+        const available = ROUTES.filter((r) => now >= (cooldownUntil.get(routeKey(r)) || 0));
+        if (available.length) {
+          const r1 = await tryRoutes(true, reqBody, allowFallback);
+          if (r1.done || r1.retryFallback) return r1;
+        }
+        return tryRoutes(false, reqBody, allowFallback);
       };
 
       (async () => {
-        const now = Date.now();
-        const available = ROUTES.filter((r) => now >= (cooldownUntil.get(routeKey(r)) || 0));
-        if (available.length && (await tryRoutes(true))) return;
-        if (await tryRoutes(false)) return;
+        const first = await dispatch(body, Boolean(fallbackPlan));
+        if (first.done) return;
+
+        if (first.retryFallback && fallbackPlan) {
+          log(`Fallback rotation: ${fallbackPlan.origModel} -> ${FALLBACK_MODEL}`);
+          const second = await dispatch(fallbackPlan.body, false);
+          if (second.done) return;
+        }
 
         log('ALL ROUTES FAILED for', req.method, req.url, '|', errors.join('; '));
         if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'application/json' });

@@ -5,13 +5,14 @@ const { loadEnv } = require('./src/env');
 const { startOpenRouterRelay } = require('./relays/openrouter-relay');
 const { startGroqRelay } = require('./relays/groq-relay');
 const { startGeminiRelay } = require('./relays/gemini-relay');
+const { startAnyModelRelay } = require('./relays/anymodel-relay');
 
 loadEnv();
 
 function parseArgs() {
   const args = process.argv.slice(2);
   const options = {
-    relays: ['openrouter', 'groq', 'gemini'],
+    relays: ['openrouter', 'groq', 'gemini', 'anymodel'],
     host: process.env.RELAY_LISTEN_HOST || '127.0.0.1',
   };
 
@@ -64,6 +65,15 @@ function main() {
       servers.push({ name: 'Gemini', server: s, port: process.env.GEMINI_PORT || 8820 });
     } catch (e) {
       console.error('Failed to start Gemini relay:', e.message);
+    }
+  }
+
+  if (options.relays.includes('anymodel')) {
+    try {
+      const s = startAnyModelRelay({ host: options.host, exitOnError: false });
+      servers.push({ name: 'AnyModel', server: s, port: process.env.ANYMODEL_PORT || 8821 });
+    } catch (e) {
+      console.error('Failed to start AnyModel relay:', e.message);
     }
   }
 

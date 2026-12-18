@@ -16,7 +16,8 @@ if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Forc
 $Ports = @(
   @{ Name = 'OpenRouter'; Port = 8818; Upstream = 'openrouter.ai' },
   @{ Name = 'Groq';       Port = 8819; Upstream = 'api.groq.com' },
-  @{ Name = 'Gemini';     Port = 8820; Upstream = 'generativelanguage.googleapis.com' }
+  @{ Name = 'Gemini';     Port = 8820; Upstream = 'generativelanguage.googleapis.com' },
+  @{ Name = 'AnyModel';   Port = 8821; Upstream = 'anymodel.org' }
 )
 
 function Find-NodeExecutable {
@@ -51,10 +52,10 @@ function Ensure-Node {
   }
 }
 
-function Test-TcpPort([int]$Port, [string]$Host = '127.0.0.1', [int]$TimeoutMs = 600) {
+function Test-TcpPort([int]$Port, [string]$TargetHost = '127.0.0.1', [int]$TimeoutMs = 600) {
   try {
     $c = New-Object System.Net.Sockets.TcpClient
-    $iar = $c.BeginConnect($Host, $Port, $null, $null)
+    $iar = $c.BeginConnect($TargetHost, $Port, $null, $null)
     $success = $iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)
     if ($success -and $c.Connected) {
       $c.EndConnect($iar)

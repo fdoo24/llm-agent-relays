@@ -17,7 +17,7 @@ ENV RELAY_LISTEN_HOST=0.0.0.0
 ENV RELAY_PROXY_HOST=host.docker.internal
 ENV RELAY_PROXY_PORTS=12334,10808
 
-EXPOSE 8818 8819 8820
+EXPOSE 8818 8819 8820 8821
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD node -e "require('http').get('http://127.0.0.1:8820/health', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"

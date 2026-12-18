@@ -15,6 +15,7 @@ const RELAYS = [
   { name: 'OpenRouter', port: Number(process.env.OPENROUTER_PORT || 8818), upstream: 'openrouter.ai' },
   { name: 'Groq', port: Number(process.env.GROQ_PORT || 8819), upstream: 'api.groq.com' },
   { name: 'Gemini', port: Number(process.env.GEMINI_PORT || 8820), upstream: 'generativelanguage.googleapis.com' },
+  { name: 'AnyModel', port: Number(process.env.ANYMODEL_PORT || 8821), upstream: 'anymodel.org' },
 ];
 
 function testPort(port, host = '127.0.0.1', timeoutMs = 800) {

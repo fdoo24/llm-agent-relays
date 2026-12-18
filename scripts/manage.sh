@@ -62,8 +62,8 @@ stop() {
         rm -f "$PID_FILE"
     fi
 
-    # Also clean up any lingering processes on ports 8818, 8819, 8820
-    for port in 8818 8819 8820; do
+    # Also clean up any lingering processes on ports 8818, 8819, 8820, 8821
+    for port in 8818 8819 8820 8821; do
         if command -v fuser >/dev/null 2>&1; then
             fuser -k "${port}/tcp" 2>/dev/null || true
         elif command -v lsof >/dev/null 2>&1; then

@@ -25,7 +25,7 @@ function startGroqRelay(customConfig = {}) {
   const PROXY_HOST = customConfig.proxyHost || process.env.RELAY_PROXY_HOST || '127.0.0.1';
 
   // Support both 10808 (xray/v2rayN) and 12334 (Hiddify)
-  const proxyPortsStr = customConfig.proxyPorts || process.env.GROQ_PROXY_PORTS || process.env.RELAY_PROXY_PORTS || '10808,12334';
+  const proxyPortsStr = customConfig.proxyPorts ?? process.env.GROQ_PROXY_PORTS ?? process.env.RELAY_PROXY_PORTS ?? '10808,12334';
   const PROXY_PORTS = proxyPortsStr
     .split(',')
     .map((s) => parseInt(s.trim(), 10))

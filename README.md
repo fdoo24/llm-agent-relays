@@ -35,6 +35,7 @@
 | **OpenRouter Relay** | `http://127.0.0.1:8818/v1` | `https://openrouter.ai/api/v1` | SOCKS5 / HTTP (12334, 10808) |
 | **Groq Relay** | `http://127.0.0.1:8819/v1` | `https://api.groq.com/openai/v1` | SOCKS5 / HTTP (10808, 12334) |
 | **Gemini Relay** | `http://127.0.0.1:8820/v1` | `https://generativelanguage.googleapis.com/v1beta/openai` | SOCKS5 / HTTP (10808, 12334) |
+| **AnyModel Relay** | `http://127.0.0.1:8821/v1` | `https://anymodel.org/v1` | SOCKS5 / HTTP (12334, 10808) |
 
 Каждый релей имеет встроенные эндпоинты самодиагностики:
 - `GET /health` — проверка состояния процесса и доступности прокси-клиентов.
@@ -114,6 +115,12 @@ docker compose logs -f
 - **Protocol**: `Chat Completions` (OpenAI-compatible)
 - **API Key**: Ваш ключ OpenRouter (`sk-or-v1-...`)
 - **Рекомендуемые модели**: Любая модель OpenRouter (например `anthropic/claude-3.5-sonnet`)
+
+### 4. AnyModel (через релей 8821)
+- **Base URL**: `http://127.0.0.1:8821/v1`
+- **Protocol**: `Chat Completions` (OpenAI-compatible)
+- **API Key**: Ваш ключ AnyModel (`anymodel.org`)
+- **Модели**: Любые модели, доступные в AnyModel (Claude, GPT, Gemini, DeepSeek и др.)
 
 ---
 

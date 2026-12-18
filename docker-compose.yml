@@ -9,6 +9,7 @@ services:
       - "8818:8818"
       - "8819:8819"
       - "8820:8820"
+      - "8821:8821"
     environment:
       - RELAY_LISTEN_HOST=0.0.0.0
       - RELAY_PROXY_HOST=host.docker.internal

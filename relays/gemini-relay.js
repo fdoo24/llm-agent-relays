@@ -28,7 +28,7 @@ function startGeminiRelay(customConfig = {}) {
   const UP_PREFIX = (customConfig.upstreamPrefix || process.env.GEMINI_UPSTREAM_PREFIX || '/v1beta/openai').replace(/\/+$/, '');
   const PROXY_HOST = customConfig.proxyHost || process.env.RELAY_PROXY_HOST || '127.0.0.1';
 
-  const proxyPortsStr = customConfig.proxyPorts || process.env.GEMINI_PROXY_PORTS || process.env.RELAY_PROXY_PORTS || '10808,12334';
+  const proxyPortsStr = customConfig.proxyPorts ?? process.env.GEMINI_PROXY_PORTS ?? process.env.RELAY_PROXY_PORTS ?? '10808,12334';
   const PROXY_PORTS = proxyPortsStr
     .split(',')
     .map((s) => parseInt(s.trim(), 10))
